@@ -132,6 +132,13 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      - name: Reduce temporary DMG volume contention
+        if: matrix.platform != 'win'
+        shell: bash
+        run: |
+          # Spotlight can hold the temporary DMG volume open on hosted runners.
+          sudo mdutil -a -i off || echo 'Spotlight indexing could not be disabled; builder retries remain active.'
+          sync
       - name: Build signed and notarized macOS update
         if: matrix.platform == 'mac'
         shell: bash
