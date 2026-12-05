@@ -25,7 +25,7 @@ jobs:
             echo "::error::Add SOURCE_READ_KEY with a read-only SSH deploy key for the private source repository. See DESKTOP-RELEASES.md."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: EasyKidsRoboticsDev/microBlockIDE-EasyKids-Edition-Online
           ssh-key: ${{ secrets.SOURCE_READ_KEY }}
@@ -34,7 +34,7 @@ jobs:
       - id: source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: plan
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           MACOS_RELEASE_ENABLED: ${{ vars.MACOS_RELEASE_ENABLED }}
         with:
@@ -42,10 +42,21 @@ jobs:
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
             const metadata = JSON.parse(fs.readFileSync('version.json', 'utf8'));
+            const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+            if (lock.version !== pkg.version || lock.packages[''].version !== pkg.version) throw new Error('package-lock version differs from package.json');
             if (!/^\d+\.\d+\.\d+$/.test(pkg.version) || pkg.version !== metadata.version) {
               throw new Error('package.json and version.json must contain the same stable version');
             }
             const tag = `v${pkg.version}`;
+            try {
+              const {data: latest} = await github.rest.repos.getLatestRelease(context.repo);
+              const previous = latest.tag_name.replace(/^v/, '').split('.').map(Number);
+              const current = pkg.version.split('.').map(Number);
+              for (let i = 0; i < 3; i++) {
+                if (current[i] < previous[i]) throw new Error('Refusing to publish an older production version');
+                if (current[i] > previous[i]) break;
+              }
+            } catch (error) { if (error.status !== 404) throw error; }
             let assets = [];
             try {
               const {data} = await github.rest.repos.getReleaseByTag({...context.repo, tag});
@@ -54,7 +65,8 @@ jobs:
             const include = [];
             if (!assets.includes('latest.yml')) include.push({os: 'windows-2022', platform: 'win'});
             if (process.env.MACOS_RELEASE_ENABLED === 'true' && !assets.includes('latest-mac.yml')) {
-              include.push({os: 'macos-15-intel', platform: 'mac'});
+              include.push({os: 'macos-15-intel', platform: 'mac', arch: 'x64'});
+              include.push({os: 'macos-15', platform: 'mac', arch: 'arm64'});
             }
             if (process.env.MACOS_RELEASE_ENABLED !== 'true') {
               for (const [arch, os] of [['x64', 'macos-15-intel'], ['arm64', 'macos-15']]) {
@@ -73,25 +85,33 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: EasyKidsRoboticsDev/microBlockIDE-EasyKids-Edition-Online
           ssh-key: ${{ secrets.SOURCE_READ_KEY }}
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - name: Select Python for native module compilation
         run: python -c "import os,sys; print('PYTHON='+sys.executable, file=open(os.environ['GITHUB_ENV'], 'a'))"
       # Native serialport is rebuilt for Electron by electron-builder, not host Node.
       - run: npm ci --ignore-scripts
+      - name: Verify exact bundled dependency bytes before runtime downloads
+        run: node tools/check-bundled-arduino.cjs
       - run: npm run test:updates
+      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs
+      - name: Prepare pinned Python, OpenCV and model runtime
+        run: python tools/setup-opencv-runtime.py
+      - name: Prepare complete offline Arduino toolchain
+        run: node tools/setup-arduino-runtime.cjs
       - name: Build Windows NSIS update
         if: matrix.platform == 'win'
         shell: pwsh
@@ -106,7 +126,7 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-      - name: Build signed and notarized macOS updates (Intel and Apple Silicon)
+      - name: Build signed and notarized macOS update
         if: matrix.platform == 'mac'
         shell: bash
         env:
@@ -115,11 +135,13 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
             if [ -z "${!name}" ]; then echo "::error::Missing secret: $name"; exit 1; fi
           done
-          npm run dist:mac -- --x64 --arm64 --publish never --config.forceCodeSigning=true --config.mac.notarize.teamId="$APPLE_TEAM_ID"
+          npm run dist:mac -- --"$TARGET_ARCH" --publish never --config.forceCodeSigning=true --config.mac.notarize.teamId="$APPLE_TEAM_ID"
+          mv dist/latest-mac.yml "dist/latest-mac-$TARGET_ARCH.yml"
       - name: Build unsigned macOS DMG for manual installation
         if: matrix.platform == 'mac-unsigned'
         shell: bash
@@ -130,6 +152,12 @@ jobs:
           npm run dist:mac -- --mac dmg --"$TARGET_ARCH" --publish never --config.mac.identity=null --config.mac.notarize=false --config.mac.hardenedRuntime=false --config.extraMetadata.desktopUpdateMode=manual
           # Unsigned DMGs are manual downloads, never an automatic update feed.
           rm -f dist/latest-mac*.yml
+      - name: Verify packaged Windows USB and first-use offline compilers
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          node tools/verify-windows-package.cjs
+          node tools/verify-offline-arduino.cjs dist
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch || 'all' }}
@@ -144,11 +172,26 @@ jobs:
     needs: [plan, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: EasyKidsRoboticsDev/microBlockIDE-EasyKids-Edition-Online
+          ssh-key: ${{ secrets.SOURCE_READ_KEY }}
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v4
         with:
           pattern: desktop-*
           merge-multiple: true
           path: release
+      - name: Verify update metadata, checksums and all architecture binaries
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: node tools/release/verify-update-assets.cjs release "$VERSION"
       - name: Publish binaries first and update manifests last
         env:
           GH_TOKEN: ${{ github.token }}
@@ -167,7 +210,19 @@ jobs:
           binaries=(release/*.exe release/*.dmg release/*.zip release/*.blockmap)
           manifests=(release/latest*.yml)
           [ ${#binaries[@]} -gt 0 ]
-          gh release upload "$tag" "${binaries[@]}" --clobber
-          if [ ${#manifests[@]} -gt 0 ]; then gh release upload "$tag" "${manifests[@]}" --clobber; fi
+          # Published versions are immutable. A retry may only reuse identical assets.
+          upload_immutable() {
+            local file="$1" name
+            name="$(basename "$file")"
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+              mkdir -p existing
+              gh release download "$tag" --pattern "$name" --dir existing --clobber
+              cmp "$file" "existing/$name" || { echo "::error::Existing asset differs: $name. Increase the application version."; exit 1; }
+            else
+              gh release upload "$tag" "$file"
+            fi
+          }
+          for file in "${binaries[@]}"; do upload_immutable "$file"; done
+          for file in "${manifests[@]}"; do upload_immutable "$file"; done
           printf 'Windows: install Setup.exe; updates download automatically. macOS: install the matching Intel or Apple Silicon DMG into Applications. Unsigned macOS builds require manual updates; automatic macOS updates require Apple signing.\n' > notes.txt
           gh release edit "$tag" --draft=false --latest --notes-file notes.txt
