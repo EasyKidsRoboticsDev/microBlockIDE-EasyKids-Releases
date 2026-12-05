@@ -107,7 +107,7 @@ jobs:
       - name: Verify exact bundled dependency bytes before runtime downloads
         run: node tools/check-bundled-arduino.cjs
       - run: npm run test:updates
-      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs tests/opencv-runtime-config.test.cjs
+      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs tests/opencv-runtime-config.test.cjs tests/arduino-bundle.test.cjs
       - name: Prepare pinned Python, OpenCV and model runtime
         run: python tools/setup-opencv-runtime.py
       - name: Prepare complete offline Arduino toolchain
@@ -166,7 +166,7 @@ jobs:
         run: |
           if [ "$TARGET_ARCH" = 'arm64' ]; then output='dist/mac-arm64'; else output='dist/mac'; fi
           resources="$output/microBlock IDE EasyKids.app/Contents/Resources"
-          "$resources/opencv-runtime/python/bin/python3" -I -c 'import cv2,numpy,serial,torch,torchvision,mediapipe; print("PASS packaged Mac AI libraries")'
+          "$resources/opencv-runtime/python/bin/python3" -B -I -c 'import cv2,numpy,serial,torch,torchvision,mediapipe; print("PASS packaged Mac AI libraries")'
           node tools/verify-offline-arduino.cjs dist "$resources"
       - uses: actions/upload-artifact@v4
         with:
