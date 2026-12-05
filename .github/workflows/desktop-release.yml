@@ -107,7 +107,7 @@ jobs:
       - name: Verify exact bundled dependency bytes before runtime downloads
         run: node tools/check-bundled-arduino.cjs
       - run: npm run test:updates
-      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs
+      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs tests/opencv-runtime-config.test.cjs
       - name: Prepare pinned Python, OpenCV and model runtime
         run: python tools/setup-opencv-runtime.py
       - name: Prepare complete offline Arduino toolchain
