@@ -158,6 +158,16 @@ jobs:
         run: |
           node tools/verify-windows-package.cjs
           node tools/verify-offline-arduino.cjs dist
+      - name: Verify packaged Mac runtime and first-use offline compilers
+        if: matrix.platform != 'win'
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          if [ "$TARGET_ARCH" = 'arm64' ]; then output='dist/mac-arm64'; else output='dist/mac'; fi
+          resources="$output/microBlock IDE EasyKids.app/Contents/Resources"
+          "$resources/opencv-runtime/python/bin/python3" -I -c 'import cv2,numpy,serial,torch,torchvision,mediapipe; print("PASS packaged Mac AI libraries")'
+          node tools/verify-offline-arduino.cjs dist "$resources"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch || 'all' }}
