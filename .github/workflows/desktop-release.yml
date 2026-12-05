@@ -92,6 +92,7 @@ jobs:
           repository: EasyKidsRoboticsDev/microBlockIDE-EasyKids-Edition-Online
           ssh-key: ${{ secrets.SOURCE_READ_KEY }}
           ref: ${{ needs.plan.outputs.sha }}
+          lfs: true
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -107,7 +108,12 @@ jobs:
       - name: Verify exact bundled dependency bytes before runtime downloads
         run: node tools/check-bundled-arduino.cjs
       - run: npm run test:updates
-      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs tests/opencv-runtime-config.test.cjs tests/arduino-bundle.test.cjs
+      - run: node --test tests/release-assets.test.cjs tests/bundled-arduino-integrity.test.cjs tests/release-workflow.test.cjs tests/opencv-runtime-config.test.cjs tests/arduino-bundle.test.cjs tests/data-types.test.cjs tests/firmware-catalog.test.cjs
+      - name: Check simulator and Wireless firmware regressions
+        run: |
+          node --test simulator/*.test.mjs
+          python -X utf8 -m unittest discover -s firmware/classroom/tests
+          python -X utf8 -m unittest discover -s tests -p "test_safari*.py"
       - name: Prepare pinned Python, OpenCV and model runtime
         run: python tools/setup-opencv-runtime.py
       - name: Prepare complete offline Arduino toolchain
@@ -212,8 +218,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
+          node -e 'const fs=require("fs"),meta=require("./version.json"),entry=meta.changelog.find(x=>x.version===process.env.VERSION);if(!entry)throw Error("Release notes missing");fs.writeFileSync("notes.txt",["## Changes",...entry.changes.map(x=>"- "+x),"","Source commit: "+process.env.SOURCE_SHA,"","Windows: install Setup.exe; updates download automatically. macOS: install the matching DMG. Unsigned Mac builds use manual updates."].join("\n"))'
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            printf 'Source: https://github.com/EasyKidsRoboticsDev/microBlockIDE-EasyKids-Edition-Online/commit/%s\n\nWindows: install Setup.exe; updates download automatically. macOS: install the matching Intel or Apple Silicon DMG into Applications. Unsigned macOS builds require manual updates; automatic macOS updates require Apple signing.\n' "$SOURCE_SHA" > notes.txt
             gh release create "$tag" --draft --title "microBlock IDE EasyKids $VERSION" --notes-file notes.txt
           fi
           shopt -s nullglob
@@ -234,5 +240,4 @@ jobs:
           }
           for file in "${binaries[@]}"; do upload_immutable "$file"; done
           for file in "${manifests[@]}"; do upload_immutable "$file"; done
-          printf 'Windows: install Setup.exe; updates download automatically. macOS: install the matching Intel or Apple Silicon DMG into Applications. Unsigned macOS builds require manual updates; automatic macOS updates require Apple signing.\n' > notes.txt
           gh release edit "$tag" --draft=false --latest --notes-file notes.txt
